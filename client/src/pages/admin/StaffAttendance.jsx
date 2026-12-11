@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const StaffAttendance = () => {
   const [viewMode, setViewMode] = useState('mark'); // 'mark' or 'report'
@@ -37,7 +37,7 @@ const StaffAttendance = () => {
   const fetchAttendance = async (date) => {
     setIsLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/admin/attendance?date=${date}`);
+      const res = await authFetch(`${API_URL}/api/admin/attendance?date=${date}`);
       if (res.ok) {
         const data = await res.json();
         setAttendanceData(data);
@@ -53,7 +53,7 @@ const StaffAttendance = () => {
   const fetchReport = async (start, end) => {
     setIsLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/admin/attendance/report?startDate=${start}&endDate=${end}`);
+      const res = await authFetch(`${API_URL}/api/admin/attendance/report?startDate=${start}&endDate=${end}`);
       if (res.ok) {
         const data = await res.json();
         setReportData(data);
@@ -99,7 +99,7 @@ const StaffAttendance = () => {
   const submitAttendance = async () => {
     setIsSubmitting(true);
     try {
-      const res = await fetch(`${API_URL}/api/admin/attendance/bulk`, {
+      const res = await authFetch(`${API_URL}/api/admin/attendance/bulk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date: selectedDate, attendance: attendanceData })

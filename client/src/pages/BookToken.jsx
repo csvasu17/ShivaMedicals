@@ -182,6 +182,7 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
   // Cancellation state
   const [cancelMode, setCancelMode] = useState(initialCancelMode);
   const [cancelPhone, setCancelPhone] = useState('');
+  const [cancelTokenNumber, setCancelTokenNumber] = useState('');
   const [myBookings, setMyBookings] = useState(null);
   const [cancelLoading, setCancelLoading] = useState(false);
   const [cancelError, setCancelError] = useState('');
@@ -342,14 +343,18 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
 
   const fetchMyBookings = async (e) => {
     e.preventDefault();
-    if (!cancelPhone) return;
+    if (!cancelPhone || !cancelTokenNumber) return;
     setCancelLoading(true);
     setCancelError('');
     try {
-      const res = await fetch(`${API_URL}/api/bookings/my?phone=${cancelPhone}`);
+      const res = await fetch(`${API_URL}/api/bookings/lookup`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cancelPhone, tokenNumber: Number(cancelTokenNumber) })
+      });
       const data = await res.json();
       if (res.ok) {
-         setMyBookings(data.filter(b => b.status === 'confirmed')); // only show confirmed
+         setMyBookings(data); // server returns only upcoming, confirmed bookings
       } else {
          setCancelError(data.error || 'Failed to fetch bookings');
       }
@@ -364,17 +369,21 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
     setConfirmPrompt(booking);
   };
 
-  const executeCancelBooking = async (id) => {
+  const executeCancelBooking = async (booking) => {
     try {
-      const res = await fetch(`${API_URL}/api/bookings/${id}/cancel`, { method: 'PUT' });
+      const res = await fetch(`${API_URL}/api/bookings/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: cancelPhone, tokenNumber: booking.token_number, bookingId: booking.id })
+      });
       if (res.ok) {
-        setMyBookings(prev => prev.filter(b => b.id !== id));
+        setMyBookings(prev => prev.filter(b => b.id !== booking.id));
         setCancelSuccessMsg(`Token was cancelled successfully.`);
         setConfirmPrompt(null);
         setTimeout(() => setCancelSuccessMsg(''), 4000);
       } else {
         const data = await res.json();
-        alert(data.message || 'Failed to cancel');
+        alert(data.error || data.message || 'Failed to cancel');
       }
     } catch (err) {
       alert('Network error while cancelling.');
@@ -487,24 +496,36 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
         <div className="flex items-start justify-between gap-4 pr-8 sm:pr-12 md:pr-14">
           <div>
             <h2 className="font-serif text-3xl font-semibold text-ink leading-tight">Cancel Appointment</h2>
-            <p className="text-muted-text text-sm mt-0.5 opacity-60 italic font-medium">Enter your phone number to find active tokens.</p>
+            <p className="text-muted-text text-sm mt-0.5 opacity-60 italic font-medium">Enter the phone number and token number used for your booking.</p>
           </div>
-          <button 
-            type="button" 
-            onClick={() => { setCancelMode(false); setMyBookings(null); setCancelPhone(''); }}
+          <button
+            type="button"
+            onClick={() => { setCancelMode(false); setMyBookings(null); setCancelPhone(''); setCancelTokenNumber(''); }}
             className="px-4 py-2 text-[10px] md:text-[11px] font-bold tracking-widest uppercase text-slate-500 hover:text-slate-800 bg-slate-50 hover:bg-slate-100/80 rounded-xl transition-colors border border-slate-200 shadow-sm outline-none whitespace-nowrap mt-1"
           >
             ← BACK
           </button>
         </div>
 
-        <form onSubmit={fetchMyBookings} className="flex gap-3">
-          <input 
-            type="tel" 
+        <form onSubmit={fetchMyBookings} className="flex flex-col sm:flex-row gap-3">
+          <input
+            type="tel"
             value={cancelPhone}
             onChange={e => setCancelPhone(e.target.value)}
-            placeholder="Enter Phone Number..." 
-            className="input-premium h-12 flex-1 focus:ring-red-500 border-2"
+            placeholder="Phone Number"
+            className="input-premium h-12 flex-1 min-w-0 focus:ring-red-500 border-2"
+            inputMode="numeric"
+            autoComplete="tel"
+            required
+          />
+          <input
+            type="number"
+            value={cancelTokenNumber}
+            onChange={e => setCancelTokenNumber(e.target.value)}
+            placeholder="Token No."
+            className="input-premium h-12 sm:w-32 focus:ring-red-500 border-2"
+            inputMode="numeric"
+            min="1"
             required
           />
           <button type="submit" disabled={cancelLoading} className="px-6 h-12 bg-ink text-white font-bold rounded-xl hover:bg-ink2 transition-colors disabled:opacity-50">
@@ -517,7 +538,7 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
         {myBookings && (
            <div className="flex-1 overflow-y-auto pr-2 space-y-3">
              {myBookings.length === 0 ? (
-               <div className="text-center text-slate-500 text-sm py-10 font-medium">No active appointments found for this number.</div>
+               <div className="text-center text-slate-500 text-sm py-10 font-medium">No active appointment found for this phone number and token number.</div>
              ) : (
                myBookings.map(b => (
                  <div key={b.id} className="p-4 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-between group">
@@ -563,7 +584,7 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
               </button>
               <button 
                 type="button"
-                onClick={() => executeCancelBooking(confirmPrompt.id)} 
+                onClick={() => executeCancelBooking(confirmPrompt)}
                 className="flex-1 h-12 rounded-xl text-white bg-red-500 hover:bg-red-600 font-bold text-[13px] transition-all shadow-lg shadow-red-500/20 active:scale-95 outline-none"
               >
                 Yes, Cancel
@@ -818,7 +839,6 @@ const BookToken = ({ onClose, initialDoctorId, initialCancelMode = false, isExtr
              {(sessions.length > 0 ? sessions : [{ id: 'none', session_type: 'Pick a doctor first' }]).map(s => {
                const restriction = getSessionRestrictionStatus(s);
                const isBlocked = s.id !== 'none' && (blockedSessions.includes(s.session_type) || !isDoctorAvailable || restriction !== null);
-               console.log('BookToken session debug:', s.session_type, 'restriction:', restriction, 'isBlocked:', isBlocked, 's.restriction_type:', s.restriction_type);
                return (
                  <button 
                    key={s.id} 

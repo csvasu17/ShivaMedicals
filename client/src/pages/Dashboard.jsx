@@ -5,7 +5,7 @@ import ActiveStaffMonitor from './admin/ActiveStaffMonitor';
 import StaffAttendance from './admin/StaffAttendance';
 import AddStaffModal from '../components/modals/AddStaffModal';
 import AddDoctorModal from '../components/modals/AddDoctorModal';
-import { API_URL } from '../constants/api';
+import { API_URL, authFetch } from '../constants/api';
 
 const Dashboard = ({ user, setRoute, onAddPatient, onLogout }) => {
   const [stats, setStats] = useState({
@@ -45,7 +45,7 @@ const Dashboard = ({ user, setRoute, onAddPatient, onLogout }) => {
     if (user?.id) {
       const pulseActivity = async () => {
         try {
-          await fetch(`${API_URL}/api/auth/active`, {
+          await authFetch(`${API_URL}/api/auth/active`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ userId: user.id })
@@ -63,7 +63,7 @@ const Dashboard = ({ user, setRoute, onAddPatient, onLogout }) => {
 
   const fetchStaffs = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/admin/staff`);
+      const res = await authFetch(`${API_URL}/api/admin/staff`);
       if (res.ok) {
         const data = await res.json();
         setStaffs(data);
@@ -76,7 +76,7 @@ const Dashboard = ({ user, setRoute, onAddPatient, onLogout }) => {
 
   const fetchDoctors = async () => {
     try {
-      const res = await fetch(`${API_URL}/api/admin/doctors`);
+      const res = await authFetch(`${API_URL}/api/admin/doctors`);
       if (res.ok) {
         const data = await res.json();
         setDoctors(data);
@@ -100,7 +100,7 @@ const Dashboard = ({ user, setRoute, onAddPatient, onLogout }) => {
     const { id, type } = deleteConfirm;
     try {
       const endpoint = type === 'staff' ? `/api/admin/staff/${id}` : `/api/admin/doctors/${id}`;
-      const res = await fetch(`${API_URL}${endpoint}`, { method: 'DELETE' });
+      const res = await authFetch(`${API_URL}${endpoint}`, { method: 'DELETE' });
       if (res.ok) {
         if (type === 'staff') {
           setStaffs(staffs.filter(s => s.id !== id));

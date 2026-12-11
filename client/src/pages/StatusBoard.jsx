@@ -152,8 +152,10 @@ export default function StatusBoard() {
     }
   };
 
-  const announceToken = (tokenNumber, patientName, roomNumber) => {
-    const message = `டோக்கன் எண் ${tokenNumber}, ${patientName || 'நோயாளி'}, தயவுசெய்து அறை ${roomNumber}க்கு செல்லவும்.`;
+  // Announce by token number only: the message may be sent to an external TTS service,
+  // so it must not contain the patient's name.
+  const announceToken = (tokenNumber, roomNumber) => {
+    const message = `டோக்கன் எண் ${tokenNumber}, தயவுசெய்து அறை ${roomNumber}க்கு செல்லவும்.`;
 
     const isTizen = typeof navigator !== 'undefined' && /Tizen/i.test(navigator.userAgent);
     const taVoice = getTamilVoice();
@@ -233,7 +235,7 @@ export default function StatusBoard() {
           const doctorQueue = currentTokens[doc.id];
           const activeSession = doctorQueue?.activeSession;
           if (activeSession && activeSession.token) {
-            announceToken(activeSession.token, activeSession.patientName, idx + 1);
+            announceToken(activeSession.token, idx + 1);
           }
         });
       }, 2500);
@@ -261,7 +263,6 @@ export default function StatusBoard() {
             if (lastAnnounced !== currentLiveToken && isInitialized.current) {
               activeAnnouncementsToPlay.push({
                 tokenNumber: currentLiveToken,
-                patientName: sess.patientName,
                 roomNumber: idx + 1
               });
             }
@@ -282,7 +283,7 @@ export default function StatusBoard() {
         if (window.speechSynthesis) window.speechSynthesis.cancel();
         cancelFallbackAudio();
         activeAnnouncementsToPlay.forEach(ann => {
-          announceToken(ann.tokenNumber, ann.patientName, ann.roomNumber);
+          announceToken(ann.tokenNumber, ann.roomNumber);
         });
       }
 

@@ -1,4 +1,5 @@
 const db = require('../db');
+const { logError, sendServerError } = require('../utils/errors');
 
 const attendanceController = {
     getAttendanceByDate: async (req, res) => {
@@ -26,7 +27,7 @@ const attendanceController = {
 
             res.json(result);
         } catch (err) {
-            console.error('Failed to get attendance:', err);
+            logError('getAttendanceByDate', err);
             res.status(500).json({ error: 'Internal server error' });
         }
     },
@@ -49,7 +50,7 @@ const attendanceController = {
             const result = await db.query(query, values);
             res.json(result.rows[0]);
         } catch (err) {
-            console.error('Failed to mark attendance:', err);
+            logError('markAttendance', err);
             res.status(500).json({ error: 'Internal server error' });
         }
     }
