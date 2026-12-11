@@ -1,6 +1,7 @@
 const { Client } = require('pg');
 const fs = require('fs');
 const path = require('path');
+const { buildSslConfig } = require('./ssl');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 async function setup() {
@@ -13,9 +14,7 @@ async function setup() {
 
     const client = new Client({
         connectionString: connectionString,
-        ssl: {
-            rejectUnauthorized: false
-        }
+        ssl: buildSslConfig()
     });
     
     try {

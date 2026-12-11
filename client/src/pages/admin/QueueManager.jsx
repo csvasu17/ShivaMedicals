@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 import EditPatientModal from '../../components/modals/EditPatientModal';
 
 const getLocalTodayDateStr = () => {
@@ -56,7 +56,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
       setBookingRestriction('none');
       return;
     }
-    fetch(`${API_URL}/api/sessions/${selectedSession}/restrictions?date=${dateStr}&_=${Date.now()}`)
+    authFetch(`${API_URL}/api/sessions/${selectedSession}/restrictions?date=${dateStr}&_=${Date.now()}`)
       .then(res => res.json())
       .then(data => {
         setBookingRestriction(data.booking_restriction || 'none');
@@ -70,7 +70,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
   const handleUpdateRestriction = async (val) => {
     if (!selectedSession || !dateStr) return;
     try {
-      const res = await fetch(`${API_URL}/api/admin/sessions/${selectedSession}/restrictions`, {
+      const res = await authFetch(`${API_URL}/api/admin/sessions/${selectedSession}/restrictions`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ date: dateStr, booking_restriction: val })
@@ -100,7 +100,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
 
   useEffect(() => {
     if (!dateStr) return;
-    fetch(`${API_URL}/api/doctors?date=${dateStr}`)
+    authFetch(`${API_URL}/api/doctors?date=${dateStr}`)
       .then(res => res.json())
       .then(data => {
         let filteredDoctors = data;
@@ -122,7 +122,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
 
   useEffect(() => {
     if (!selectedDoctor || !dateStr) return;
-    fetch(`${API_URL}/api/admin/doctors/${selectedDoctor}/availability?date=${dateStr}`)
+    authFetch(`${API_URL}/api/admin/doctors/${selectedDoctor}/availability?date=${dateStr}`)
       .then(res => res.json())
       .then(data => {
         setIsFullDayBlocked(data.is_full_day);
@@ -133,7 +133,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
 
   useEffect(() => {
     if (!selectedDoctor) return;
-    fetch(`${API_URL}/api/sessions/${selectedDoctor}?date=${dateStr}`)
+    authFetch(`${API_URL}/api/sessions/${selectedDoctor}?date=${dateStr}`)
       .then(res => res.json())
       .then(data => {
         // Handle both old (array) and new (object with sessions key) response formats
@@ -150,7 +150,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
       setTokens([]);
       return;
     }
-    fetch(`${API_URL}/api/admin/bookings?date=${dateStr}&sessionId=${selectedSession}`)
+    authFetch(`${API_URL}/api/admin/bookings?date=${dateStr}&sessionId=${selectedSession}`)
       .then(res => res.json())
       .then(data => setTokens(data))
       .catch(err => console.error(err));
@@ -165,7 +165,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
   const handleAction = async (id, action) => {
     try {
       let newStatus = action === 'call' ? 'called' : action === 'complete' ? 'completed' : action === 'noshow' ? 'no_show' : action === 'reset' ? 'confirmed' : 'cancelled';
-      await fetch(`${API_URL}/api/admin/bookings/${id}/status`, {
+      await authFetch(`${API_URL}/api/admin/bookings/${id}/status`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ status: newStatus })
@@ -241,7 +241,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
         ? (checkInCustomRemark || 'Custom Note') 
         : checkInPaymentOption;
 
-      const res = await fetch(`${API_URL}/api/admin/bookings/${checkInPatient.id}/checkin`, {
+      const res = await authFetch(`${API_URL}/api/admin/bookings/${checkInPatient.id}/checkin`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -266,7 +266,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
 
   const handleReactivate = async (id) => {
     try {
-      const res = await fetch(`${API_URL}/api/admin/bookings/${id}/reactivate`, {
+      const res = await authFetch(`${API_URL}/api/admin/bookings/${id}/reactivate`, {
         method: 'PUT'
       });
       if (res.ok) {
@@ -280,7 +280,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
   const handlePaymentStatus = async (id, currentStatus) => {
     try {
       const newStatus = currentStatus === 'paid' ? 'pending' : 'paid';
-      await fetch(`${API_URL}/api/admin/bookings/${id}/payment`, {
+      await authFetch(`${API_URL}/api/admin/bookings/${id}/payment`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ payment_status: newStatus })
@@ -293,7 +293,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
 
   const handleRemark = async (id, remark) => {
     try {
-      await fetch(`${API_URL}/api/admin/bookings/${id}/payment`, {
+      await authFetch(`${API_URL}/api/admin/bookings/${id}/payment`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ remarks: remark })
@@ -308,7 +308,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
   const handlePresenceToggle = async (sessionType, shouldBlock) => {
     if (!selectedDoctor || !dateStr) return;
     try {
-      const res = await fetch(`${API_URL}/api/admin/doctors/${selectedDoctor}/availability`, {
+      const res = await authFetch(`${API_URL}/api/admin/doctors/${selectedDoctor}/availability`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ 
@@ -319,7 +319,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
       });
       if (res.ok) {
         // Refresh availability
-        const refresh = await fetch(`${API_URL}/api/admin/doctors/${selectedDoctor}/availability?date=${dateStr}`);
+        const refresh = await authFetch(`${API_URL}/api/admin/doctors/${selectedDoctor}/availability?date=${dateStr}`);
         const data = await refresh.json();
         setIsFullDayBlocked(data.is_full_day);
         setBlockedSessions(data.blocked_sessions);
@@ -338,7 +338,7 @@ export default function QueueManager({ setRoute, user, onAddPatient }) {
     if (!deleteConfirm) return;
     setDeleteLoading(true);
     try {
-      const res = await fetch(`${API_URL}/api/admin/bookings/${deleteConfirm}`, {
+      const res = await authFetch(`${API_URL}/api/admin/bookings/${deleteConfirm}`, {
         method: 'DELETE'
       });
       if (res.ok) {

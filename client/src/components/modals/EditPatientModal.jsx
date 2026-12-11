@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const EditPatientModal = ({ isOpen, onClose, patient, onUpdated }) => {
   const [formData, setFormData] = useState({
@@ -42,7 +42,7 @@ const EditPatientModal = ({ isOpen, onClose, patient, onUpdated }) => {
     setError(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/admin/bookings/${patient.id}`, {
+      const response = await authFetch(`${API_URL}/api/admin/bookings/${patient.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),

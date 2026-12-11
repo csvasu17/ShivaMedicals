@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const AddDoctorModal = ({ isOpen, onClose, onDoctorAdded, editDoctor, existingDoctors = [] }) => {
   const [formData, setFormData] = useState({
@@ -16,7 +16,7 @@ const AddDoctorModal = ({ isOpen, onClose, onDoctorAdded, editDoctor, existingDo
   const [uniqueTypes, setUniqueTypes] = useState(['general', 'child']);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/admin/doctor-types`)
+    authFetch(`${API_URL}/api/admin/doctor-types`)
       .then(res => res.json())
       .then(data => {
         if (Array.isArray(data) && data.length > 0) {
@@ -45,7 +45,7 @@ const AddDoctorModal = ({ isOpen, onClose, onDoctorAdded, editDoctor, existingDo
         specialty: editDoctor.specialty || ''
       });
       // Fetch existing sessions
-      fetch(`${API_URL}/api/sessions/${editDoctor.id}`)
+      authFetch(`${API_URL}/api/sessions/${editDoctor.id}`)
         .then(res => res.json())
         .then(data => {
           if (data && data.length > 0) setSessions(data);
@@ -98,7 +98,7 @@ const AddDoctorModal = ({ isOpen, onClose, onDoctorAdded, editDoctor, existingDo
         ? `${API_URL}/api/admin/doctors/${editDoctor.id}`
         : `${API_URL}/api/admin/doctors`;
 
-      const response = await fetch(url, {
+      const response = await authFetch(url, {
         method: editDoctor ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -200,7 +200,7 @@ const AddDoctorModal = ({ isOpen, onClose, onDoctorAdded, editDoctor, existingDo
                       onClick={() => {
                         const val = formData.type;
                         if (val && val.trim() !== '' && val !== 'add_new' && !uniqueTypes.includes(val)) {
-                          fetch(`${API_URL}/api/admin/doctor-types`, {
+                          authFetch(`${API_URL}/api/admin/doctor-types`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ name: val })

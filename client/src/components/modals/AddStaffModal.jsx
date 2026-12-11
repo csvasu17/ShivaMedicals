@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const AddStaffModal = ({ isOpen, onClose, onStaffAdded, editStaff }) => {
   const [formData, setFormData] = useState({
@@ -15,7 +15,7 @@ const AddStaffModal = ({ isOpen, onClose, onStaffAdded, editStaff }) => {
   const [doctors, setDoctors] = useState([]);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/doctors`)
+    authFetch(`${API_URL}/api/doctors`)
       .then(res => res.json())
       .then(data => {
         setDoctors(data);
@@ -62,7 +62,7 @@ const AddStaffModal = ({ isOpen, onClose, onStaffAdded, editStaff }) => {
         ? `${API_URL}/api/admin/staff/${editStaff.id}`
         : `${API_URL}/api/admin/staff`;
       
-      const response = await fetch(url, {
+      const response = await authFetch(url, {
         method: editStaff ? 'PUT' : 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
@@ -168,6 +168,7 @@ const AddStaffModal = ({ isOpen, onClose, onStaffAdded, editStaff }) => {
                     placeholder={editStaff ? 'Leave blank to keep' : '••••••••'}
                     className="bg-transparent border-none outline-none font-bold text-ink text-sm w-full"
                     required={!editStaff}
+                    minLength={8}
                   />
                 </div>
               </div>

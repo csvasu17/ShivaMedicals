@@ -1,18 +1,17 @@
 const { Pool } = require('pg');
+const { buildSslConfig } = require('./ssl');
 
 console.log('Connecting to database using:', process.env.DATABASE_URL ? process.env.DATABASE_URL.replace(/:([^:@]+)@/, ':****@') : 'UNDEFINED');
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
-  ssl: {
-    rejectUnauthorized: false
-  }
+  ssl: buildSslConfig()
 });
 
 // the pool will emit an error on behalf of any idle client
 // it contains if a backend error or network partition happens
-pool.on('error', (err, client) => {
-  console.error('Unexpected error on idle database client:', err);
+pool.on('error', (err) => {
+  console.error('Unexpected error on idle database client:', err.code || '', err.message);
 });
 
 // Test connection

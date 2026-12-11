@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const AttendanceManager = () => {
     const [attendanceData, setAttendanceData] = useState([]);
@@ -14,7 +14,7 @@ const AttendanceManager = () => {
     const fetchAttendance = async () => {
         setLoading(true);
         try {
-            const res = await fetch(`${API_URL}/api/attendance?date=${date}`);
+            const res = await authFetch(`${API_URL}/api/attendance?date=${date}`);
             if (res.ok) {
                 const data = await res.json();
                 setAttendanceData(data);
@@ -41,7 +41,7 @@ const AttendanceManager = () => {
         };
 
         try {
-            const res = await fetch(`${API_URL}/api/attendance/mark`, {
+            const res = await authFetch(`${API_URL}/api/attendance/mark`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify(payload)

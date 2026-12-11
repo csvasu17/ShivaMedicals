@@ -1,9 +1,34 @@
 const db = require('../db');
+const { logError, sendServerError } = require('../utils/errors');
 const tokenService = require('../services/tokenService');
+const { hashPassword } = require('./authController');
+
+const BOOKING_STATUSES = ['confirmed', 'called', 'completed', 'cancelled', 'no_show'];
+const ASSIGNABLE_ROLES = ['staff', 'receptionist', 'doctor', 'admin', 'superadmin'];
+const MIN_PASSWORD_LENGTH = 8;
+
+// Only a superadmin may create or promote another superadmin.
+function canAssignRole(actor, role) {
+    if (!ASSIGNABLE_ROLES.includes(role)) return false;
+    return role !== 'superadmin' || actor.role === 'superadmin';
+}
+
+function isDoctor(req) {
+    return req.user && req.user.role === 'doctor';
+}
 
 exports.getBookings = async (req, res) => {
     const { date, sessionId } = req.query;
     try {
+        // Doctors may only view the queue of their own sessions.
+        if (isDoctor(req)) {
+            const own = await db.query(
+                'SELECT 1 FROM sessions WHERE id = $1 AND doctor_id = $2',
+                [sessionId, req.user.doctor_id]
+            );
+            if (own.rows.length === 0) return res.status(403).json({ error: 'Forbidden' });
+        }
+
         // Auto-assign NO-SHOW if patient has not checked in and current time > Est. Arrival Time + 90 mins (for today's session)
         if (date && sessionId) {
             try {
@@ -18,7 +43,7 @@ exports.getBookings = async (req, res) => {
                       AND (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Kolkata') > ((booking_date + estimated_time) + INTERVAL '90 minutes')
                 `, [date, sessionId]);
             } catch (autoErr) {
-                console.error('Error auto-updating no-show status:', autoErr);
+                logError('getBookings', autoErr);
             }
         }
 
@@ -32,7 +57,7 @@ exports.getBookings = async (req, res) => {
         const result = await db.query(query, [date, sessionId]);
         res.json(result.rows);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getBookings');
     }
 };
 
@@ -56,7 +81,7 @@ exports.checkInBooking = async (req, res) => {
         }
         res.json(result.rows[0]);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'checkInBooking');
     }
 };
 
@@ -77,20 +102,27 @@ exports.reactivateBooking = async (req, res) => {
         }
         res.json(result.rows[0]);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'reactivateBooking');
     }
 };
 
 exports.updateBookingStatus = async (req, res) => {
     const { status } = req.body; // 'called', 'completed', 'cancelled', 'no_show'
+    if (!BOOKING_STATUSES.includes(status)) {
+        return res.status(400).json({ error: 'Invalid status' });
+    }
     try {
-        const result = await db.query(
-            'UPDATE bookings SET status = $1 WHERE id = $2 RETURNING *',
-            [status, req.params.id]
-        );
+        let query = 'UPDATE bookings SET status = $1 WHERE id = $2';
+        const values = [status, req.params.id];
+        if (isDoctor(req)) {
+            values.push(req.user.doctor_id);
+            query += ` AND doctor_id = $${values.length}`;
+        }
+        const result = await db.query(query + ' RETURNING *', values);
+        if (result.rows.length === 0) return res.status(404).json({ error: 'Booking not found' });
         res.json(result.rows[0]);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updateBookingStatus');
     }
 };
 
@@ -129,7 +161,7 @@ exports.updatePaymentStatus = async (req, res) => {
         const result = await db.query(query, values);
         res.json(result.rows[0]);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updatePaymentStatus');
     }
 };
 
@@ -152,7 +184,7 @@ exports.callNext = async (req, res) => {
             res.json({ success: false, message: 'No more tokens in queue' });
         }
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'callNext');
     }
 };
 
@@ -166,7 +198,7 @@ exports.getStaff = async (req, res) => {
         `);
         res.json(result.rows);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getStaff');
     }
 };
 
@@ -175,7 +207,7 @@ exports.getDoctors = async (req, res) => {
         const result = await db.query('SELECT * FROM doctors WHERE is_active = true ORDER BY created_at DESC');
         res.json(result.rows);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getDoctors');
     }
 };
 
@@ -184,7 +216,7 @@ exports.getDoctorTypes = async (req, res) => {
         const result = await db.query('SELECT name FROM doctor_types ORDER BY name ASC');
         res.json(result.rows.map(r => r.name));
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getDoctorTypes');
     }
 };
 
@@ -194,26 +226,34 @@ exports.addDoctorType = async (req, res) => {
         await db.query('INSERT INTO doctor_types (name) VALUES ($1) ON CONFLICT DO NOTHING', [name]);
         res.json({ success: true, name });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'addDoctorType');
     }
 };
 
 exports.addStaff = async (req, res) => {
-    const { name, username, password, phone, role, doctor_id } = req.body;
+    const { name, username, password, phone, doctor_id } = req.body;
+    const role = req.body.role || 'staff';
+    if (!canAssignRole(req.user, role)) {
+        return res.status(403).json({ error: 'You are not allowed to assign this role' });
+    }
+    if (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH) {
+        return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+    }
     try {
+        const passwordHash = await hashPassword(password);
         const query = `
-            INSERT INTO users (name, username, password, phone, role, doctor_id) 
-            VALUES ($1, $2, $3, $4, $5, $6) 
+            INSERT INTO users (name, username, password, phone, role, doctor_id)
+            VALUES ($1, $2, $3, $4, $5, $6)
             RETURNING id, name, username, phone, role, doctor_id, is_active
         `;
-        const values = [name, username, password, phone, role || 'staff', role === 'doctor' ? (doctor_id || null) : null];
+        const values = [name, username, passwordHash, phone, role, role === 'doctor' ? (doctor_id || null) : null];
         const result = await db.query(query, values);
         res.status(201).json(result.rows[0]);
     } catch (err) {
         if (err.code === '23505') {
             return res.status(400).json({ error: 'Username or phone already exists' });
         }
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'addStaff');
     }
 };
 
@@ -252,8 +292,7 @@ exports.addDoctor = async (req, res) => {
         res.status(201).json(doctor);
     } catch (err) {
         if (client) await client.query('ROLLBACK');
-        console.error('Add doctor error:', err.message);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'addDoctor');
     } finally {
         if (client) client.release();
     }
@@ -262,17 +301,31 @@ exports.addDoctor = async (req, res) => {
 exports.updateStaff = async (req, res) => {
     const { id } = req.params;
     const { name, phone, role, password, doctor_id } = req.body;
+    if (!canAssignRole(req.user, role)) {
+        return res.status(403).json({ error: 'You are not allowed to assign this role' });
+    }
+    if (password && (typeof password !== 'string' || password.length < MIN_PASSWORD_LENGTH)) {
+        return res.status(400).json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+    }
     try {
+        // Only a superadmin may modify a superadmin account (e.g. reset its password).
+        const target = await db.query('SELECT role FROM users WHERE id = $1', [id]);
+        if (target.rows.length === 0) return res.status(404).json({ error: 'Staff not found' });
+        if (target.rows[0].role === 'superadmin' && req.user.role !== 'superadmin') {
+            return res.status(403).json({ error: 'Forbidden' });
+        }
+
         let query, values;
         const actualDoctorId = role === 'doctor' ? (doctor_id || null) : null;
         if (password) {
+            const passwordHash = await hashPassword(password);
             query = `
-                UPDATE users 
+                UPDATE users
                 SET name = $1, phone = $2, role = $3, password = $4, doctor_id = $5
-                WHERE id = $6 
+                WHERE id = $6
                 RETURNING id, name, username, phone, role, doctor_id, is_active
             `;
-            values = [name, phone, role, password, actualDoctorId, id];
+            values = [name, phone, role, passwordHash, actualDoctorId, id];
         } else {
             query = `
                 UPDATE users 
@@ -286,17 +339,21 @@ exports.updateStaff = async (req, res) => {
         if (result.rows.length === 0) return res.status(404).json({ error: 'Staff not found' });
         res.json(result.rows[0]);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updateStaff');
     }
 };
 
 exports.deleteStaff = async (req, res) => {
     const { id } = req.params;
     try {
+        const target = await db.query('SELECT role FROM users WHERE id = $1', [id]);
+        if (target.rows[0]?.role === 'superadmin' && req.user.role !== 'superadmin') {
+            return res.status(403).json({ error: 'Forbidden' });
+        }
         await db.query('DELETE FROM users WHERE id = $1', [id]);
         res.json({ success: true, message: 'Staff deleted successfully' });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'deleteStaff');
     }
 };
 
@@ -371,8 +428,7 @@ exports.updateDoctor = async (req, res) => {
         res.json(result.rows[0]);
     } catch (err) {
         if (client) await client.query('ROLLBACK');
-        console.error('Update doctor error:', err.message);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updateDoctor');
     } finally {
         if (client) client.release();
     }
@@ -407,7 +463,7 @@ exports.toggleDoctorAvailability = async (req, res) => {
         }
         res.json({ success: true, is_available, date, session_type });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'toggleDoctorAvailability');
     }
 };
 
@@ -424,7 +480,7 @@ exports.getDoctorAvailability = async (req, res) => {
             blocked_sessions: blocks
         });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getDoctorAvailability');
     }
 };
 
@@ -443,8 +499,7 @@ exports.deleteDoctor = async (req, res) => {
             res.json({ success: true, message: 'Doctor deleted successfully' });
         }
     } catch (err) {
-        console.error('Delete doctor error:', err.message);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'deleteDoctor');
     }
 };
 
@@ -495,8 +550,7 @@ exports.deleteBooking = async (req, res) => {
         res.json({ success: true, message: 'Booking deleted and tokens reassigned' });
     } catch (err) {
         await client.query('ROLLBACK');
-        console.error('Delete booking transaction failed:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'deleteBooking');
     } finally {
         client.release();
     }
@@ -524,13 +578,17 @@ exports.updateBooking = async (req, res) => {
         }
         res.json(result.rows[0]);
     } catch (err) {
-        console.error('Error updating booking:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updateBooking');
     }
 };
 
 exports.getDashboardStats = async (req, res) => {
-    const { doctorId, range = 'week' } = req.query;
+    const { range = 'week' } = req.query;
+    // Doctors only ever see their own numbers, regardless of the doctorId they send.
+    if (isDoctor(req) && !req.user.doctor_id) {
+        return res.status(403).json({ error: 'Forbidden' });
+    }
+    const doctorId = isDoctor(req) ? req.user.doctor_id : req.query.doctorId;
     try {
         const todayStr = new Date().toISOString().split('T')[0];
         
@@ -742,8 +800,7 @@ exports.getDashboardStats = async (req, res) => {
             monthRevenue: `₹${(todayPatients * 350).toLocaleString()}` 
         });
     } catch (err) {
-        console.error('Error fetching dashboard stats:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getDashboardStats');
     }
 };
 
@@ -757,8 +814,7 @@ exports.getActiveStaff = async (req, res) => {
         `);
         res.json(result.rows);
     } catch (err) {
-        console.error('Error fetching active staff:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getActiveStaff');
     }
 };
 
@@ -776,8 +832,7 @@ exports.getAttendance = async (req, res) => {
         const result = await db.query(query, [date]);
         res.json(result.rows);
     } catch (err) {
-        console.error('Error fetching attendance:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getAttendance');
     }
 };
 
@@ -801,8 +856,7 @@ exports.markAttendance = async (req, res) => {
         const result = await db.query(query, [staffId, date, status]);
         res.json(result.rows[0]);
     } catch (err) {
-        console.error('Error marking attendance:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'markAttendance');
     }
 };
 
@@ -829,8 +883,7 @@ exports.getAttendanceReport = async (req, res) => {
         const result = await db.query(query, [startDate, endDate]);
         res.json(result.rows);
     } catch (err) {
-        console.error('Error fetching attendance report:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getAttendanceReport');
     }
 };
 
@@ -861,8 +914,7 @@ exports.submitBulkAttendance = async (req, res) => {
         res.json({ success: true, message: 'Attendance submitted successfully' });
     } catch (err) {
         if (client) await client.query('ROLLBACK');
-        console.error('Error submitting bulk attendance:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'submitBulkAttendance');
     } finally {
         if (client) client.release();
     }
@@ -884,8 +936,7 @@ exports.updateSystemSettings = async (req, res) => {
         const result = await db.query(query, [booking_restriction]);
         res.json({ success: true, booking_restriction: result.rows[0].value });
     } catch (err) {
-        console.error('Error updating system settings:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updateSystemSettings');
     }
 };
 
@@ -906,7 +957,6 @@ exports.updateSessionRestriction = async (req, res) => {
         const result = await db.query(query, [sessionId, date, booking_restriction]);
         res.json({ success: true, booking_restriction: result.rows[0].restriction_type });
     } catch (err) {
-        console.error('Error updating session settings:', err);
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'updateSessionRestriction');
     }
 };

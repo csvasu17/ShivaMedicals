@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const AdminOverview = ({ user }) => {
   const isAdmin = user?.role === 'admin' || user?.role === 'superadmin';
@@ -21,7 +21,7 @@ const AdminOverview = ({ user }) => {
       url += `&doctorId=${user.doctor_id}`;
     }
     setLoading(true);
-    fetch(url)
+    authFetch(url)
       .then(r => r.json())
       .then(data => {
         const trafficData = data.traffic || data.weeklyTraffic || [];

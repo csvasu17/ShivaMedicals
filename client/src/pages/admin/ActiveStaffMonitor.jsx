@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { API_URL } from '../../constants/api';
+import { API_URL, authFetch } from '../../constants/api';
 
 const ActiveStaffMonitor = () => {
     const [activeUsers, setActiveUsers] = useState([]);
@@ -7,7 +7,7 @@ const ActiveStaffMonitor = () => {
 
     const fetchActiveUsers = async () => {
         try {
-            const res = await fetch(`${API_URL}/api/admin/staff/active`);
+            const res = await authFetch(`${API_URL}/api/admin/staff/active`);
             if (res.ok) {
                 const data = await res.json();
                 setActiveUsers(data);

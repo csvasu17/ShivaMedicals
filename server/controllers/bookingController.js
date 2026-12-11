@@ -1,5 +1,8 @@
 const db = require('../db');
+const { logError, sendServerError } = require('../utils/errors');
 const tokenService = require('../services/tokenService');
+const { ROLES } = require('../middleware/auth');
+const { maskName, normalizePhone } = require('../utils/privacy');
 
 exports.getDoctors = async (req, res) => {
     const { date } = req.query;
@@ -37,7 +40,7 @@ exports.getDoctors = async (req, res) => {
 
         res.json(doctors);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getDoctors');
     }
 };
 
@@ -107,7 +110,7 @@ exports.getSessions = async (req, res) => {
 
         res.json(result.rows);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getSessions');
     }
 };
 
@@ -118,7 +121,7 @@ exports.getAvailability = async (req, res) => {
         const isOpen = await tokenService.isBookingOpen(sessionId, date);
         res.json({ availableSlots: slots, isOpen });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getAvailability');
     }
 };
 
@@ -131,8 +134,11 @@ exports.createBooking = async (req, res) => {
     }
 
     try {
-        const { isExtra } = req.body;
-        
+        // req.user is set by optionalAuth only when a valid, signed staff token is present.
+        const isStaff = !!(req.user && ROLES.ANY_STAFF.includes(req.user.role));
+        // "Extra" bookings bypass the booking window and capacity limits, so only staff may create them.
+        const isExtra = req.body.isExtra === true && isStaff;
+
         // Check session-level booking restrictions
         const settingsRes = await db.query(
             "SELECT restriction_type FROM session_restrictions WHERE session_id = $1 AND restriction_date = $2",
@@ -145,8 +151,6 @@ exports.createBooking = async (req, res) => {
         }
 
         if (restriction === 'guest') {
-            const authHeader = req.headers.authorization;
-            const isStaff = authHeader && authHeader.startsWith('Bearer ');
             if (!isStaff) {
                 return res.status(400).json({ message: 'Booking is currently unavailable.', error: 'Booking is currently unavailable.' });
             }
@@ -177,50 +181,103 @@ exports.createBooking = async (req, res) => {
 
         res.status(201).json(result.rows[0]);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'createBooking');
     }
 };
 
-exports.getMyBookings = async (req, res) => {
-    const phone = req.query.phone; 
+// ---- Patient self-service: find / cancel a booking with phone number + token number ----
+// Both values must match, and only upcoming bookings that are still 'confirmed' are reachable.
+// Token numbers are small, so the routes add per-phone and per-IP rate limits against guessing.
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const PHONE_MATCH_SQL = `right(regexp_replace(b.patient_phone, '\\D', '', 'g'), 10)`;
+
+function parsePatientCredentials(body) {
+    const phone = normalizePhone(body?.phone);
+    const tokenNumber = Number(body?.tokenNumber);
+    if (phone.length !== 10 || !Number.isInteger(tokenNumber) || tokenNumber < 1 || tokenNumber > 10000) {
+        return null;
+    }
+    return { phone, tokenNumber };
+}
+
+exports.lookupBooking = async (req, res) => {
+    const creds = parsePatientCredentials(req.body);
+    if (!creds) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit phone number and token number.' });
+    }
     try {
+        const today = tokenService.getISTDateTime().dateStr;
         const result = await db.query(
-            `SELECT b.*, d.name as doctor_name, s.session_type 
-             FROM bookings b 
-             JOIN doctors d ON b.doctor_id = d.id 
-             JOIN sessions s ON b.session_id = s.id 
-             WHERE b.patient_phone = $1 ORDER BY b.booking_date DESC`,
-            [phone]
+            `SELECT b.id, b.booking_date, b.token_number, b.estimated_time, b.patient_name,
+                    d.name AS doctor_name, s.session_type
+               FROM bookings b
+               JOIN doctors d ON b.doctor_id = d.id
+               JOIN sessions s ON b.session_id = s.id
+              WHERE ${PHONE_MATCH_SQL} = $1
+                AND b.token_number = $2
+                AND b.status = 'confirmed'
+                AND b.booking_date >= $3
+              ORDER BY b.booking_date ASC`,
+            [creds.phone, creds.tokenNumber, today]
         );
-        res.json(result.rows);
+        res.json(result.rows.map((r) => ({ ...r, patient_name: maskName(r.patient_name) })));
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'lookupBooking');
     }
 };
 
+exports.cancelBooking = async (req, res) => {
+    const creds = parsePatientCredentials(req.body);
+    const { bookingId } = req.body || {};
+    if (!creds || typeof bookingId !== 'string' || !UUID_RE.test(bookingId)) {
+        return res.status(400).json({ error: 'Enter a valid 10-digit phone number and token number.' });
+    }
+    try {
+        const today = tokenService.getISTDateTime().dateStr;
+        const result = await db.query(
+            `UPDATE bookings b SET status = 'cancelled'
+              WHERE b.id = $1
+                AND ${PHONE_MATCH_SQL} = $2
+                AND b.token_number = $3
+                AND b.status = 'confirmed'
+                AND b.booking_date >= $4
+              RETURNING b.id`,
+            [bookingId, creds.phone, creds.tokenNumber, today]
+        );
+        if (result.rows.length === 0) {
+            return res.status(404).json({ error: 'No matching active booking found.' });
+        }
+        res.json({ message: 'Booking cancelled successfully.', booking: { id: result.rows[0].id } });
+    } catch (err) {
+        sendServerError(res, err, 'cancelBooking');
+    }
+};
+
+// Public endpoint: return only what a display needs, never the patient record.
 exports.getLiveQueue = async (req, res) => {
     try {
         const result = await db.query(
-            `SELECT * FROM bookings WHERE session_id = $1 AND booking_date = $2 AND status = 'called' ORDER BY token_number DESC LIMIT 1`,
+            `SELECT token_number, status FROM bookings WHERE session_id = $1 AND booking_date = $2 AND status = 'called' ORDER BY token_number DESC LIMIT 1`,
             [req.params.sessionId, req.params.date]
         );
         res.json(result.rows[0] || null);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getLiveQueue');
     }
 };
 
 exports.getNextQueue = async (req, res) => {
     try {
         const result = await db.query(
-            `SELECT token_number, patient_name FROM bookings 
-             WHERE session_id = $1 AND booking_date = $2 AND status = 'confirmed' 
+            `SELECT token_number, patient_name FROM bookings
+             WHERE session_id = $1 AND booking_date = $2 AND status = 'confirmed'
              ORDER BY token_number ASC LIMIT 3`,
             [req.params.sessionId, req.params.date]
         );
-        res.json(result.rows);
+        res.json(result.rows.map((r) => ({ token_number: r.token_number, patient_name: maskName(r.patient_name) })));
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getNextQueue');
     }
 };
 
@@ -289,7 +346,7 @@ exports.getLiveBoard = async (req, res) => {
         const nextMap = {};
         nextResult.rows.forEach(r => {
             if (!nextMap[r.session_id]) nextMap[r.session_id] = [];
-            nextMap[r.session_id].push({ token_number: r.token_number, patient_name: r.patient_name });
+            nextMap[r.session_id].push({ token_number: r.token_number, patient_name: maskName(r.patient_name) });
         });
 
         const sessMap = {};
@@ -304,7 +361,7 @@ exports.getLiveBoard = async (req, res) => {
                 label: sess.session_type,
                 start: sess.start_time?.slice(0, 5) || '--:--',
                 token: liveMap[sess.id]?.token_number || null,
-                patientName: liveMap[sess.id]?.patient_name || null,
+                patientName: maskName(liveMap[sess.id]?.patient_name),
                 nextPatients: nextMap[sess.id] || []
             }));
             return { ...doc, sessions };
@@ -312,25 +369,10 @@ exports.getLiveBoard = async (req, res) => {
 
         res.json(payload);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getLiveBoard');
     }
 };
 
-exports.cancelBooking = async (req, res) => {
-    const { id } = req.params;
-    try {
-        const result = await db.query(
-            `UPDATE bookings SET status = 'cancelled' WHERE id = $1 RETURNING *`,
-            [id]
-        );
-        if (result.rows.length === 0) {
-            return res.status(404).json({ message: 'Booking not found.' });
-        }
-        res.json({ message: 'Booking cancelled successfully.', booking: result.rows[0] });
-    } catch (err) {
-        res.status(500).json({ error: err.message });
-    }
-};
 
 exports.getSystemSettings = async (req, res) => {
     try {
@@ -338,7 +380,7 @@ exports.getSystemSettings = async (req, res) => {
         const booking_restriction = result.rows[0]?.value || 'none';
         res.json({ booking_restriction });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getSystemSettings');
     }
 };
 
@@ -356,6 +398,6 @@ exports.getSessionRestriction = async (req, res) => {
         const booking_restriction = result.rows[0]?.restriction_type || 'none';
         res.json({ booking_restriction });
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        sendServerError(res, err, 'getSessionRestriction');
     }
 };
