@@ -1,7 +1,7 @@
 const db = require('../db');
 
-async function getNextTokenNumber(sessionId, date) {
-    const result = await db.query(
+async function getNextTokenNumber(sessionId, date, client = db) {
+    const result = await client.query(
         'SELECT MAX(token_number) as max_token FROM bookings WHERE session_id = $1 AND booking_date = $2',
         [sessionId, date]
     );
@@ -143,13 +143,13 @@ async function isBookingOpen(sessionId, bookingDateStr) {
     return true;
 }
 
-async function getAvailableSlots(sessionId, date) {
-    const sessionRes = await db.query('SELECT max_tokens FROM sessions WHERE id = $1', [sessionId]);
+async function getAvailableSlots(sessionId, date, client = db) {
+    const sessionRes = await client.query('SELECT max_tokens FROM sessions WHERE id = $1', [sessionId]);
     if (sessionRes.rows.length === 0) return 0;
-    
+
     const maxTokens = sessionRes.rows[0].max_tokens;
-    
-    const bookedRes = await db.query(
+
+    const bookedRes = await client.query(
         "SELECT COUNT(*) as count FROM bookings WHERE session_id = $1 AND booking_date = $2 AND status != 'cancelled'",
         [sessionId, date]
     );
