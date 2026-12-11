@@ -125,63 +125,128 @@ exports.getAvailability = async (req, res) => {
     }
 };
 
+// ---- Duplicate-booking rules ----
+// A booking is "active" while the patient is still waiting to be seen.
+const ACTIVE_BOOKING_STATUSES = ['confirmed', 'called'];
+// Families often share one phone, so several patients may use the same number,
+// but one number may not hold more than this many active tokens in a session.
+const MAX_ACTIVE_TOKENS_PER_PHONE = 3;
+// Name comparison ignores case, leading/trailing spaces and repeated inner spaces.
+// POSIX classes are used instead of backslash escapes so the SQL text needs no escaping.
+const normalizedNameSql = (expr) => `lower(regexp_replace(btrim(${expr}), '[[:space:]]+', ' ', 'g'))`;
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+const reject = (status, message) => ({ status, body: { message, error: message } });
+
+// Runs inside a transaction that holds the per-session/date lock, so the duplicate check,
+// capacity check and token numbering all see a consistent state.
+async function createBookingLocked(client, { body, isStaff, isExtra }) {
+    const { patientName, phone, patientAgeYears, patientAgeMonths, patientAgeDays, location, doctorId, sessionId, date } = body;
+
+    // Check session-level booking restrictions
+    const settingsRes = await client.query(
+        "SELECT restriction_type FROM session_restrictions WHERE session_id = $1 AND restriction_date = $2",
+        [sessionId, date]
+    );
+    const restriction = settingsRes.rows[0]?.restriction_type || 'none';
+
+    if (restriction === 'all') {
+        return reject(400, 'Booking is currently closed.');
+    }
+    if (restriction === 'guest' && !isStaff) {
+        return reject(400, 'Booking is currently unavailable.');
+    }
+
+    if (!isExtra) {
+        const isOpen = await tokenService.isBookingOpen(sessionId, date);
+        if (!isOpen) {
+            return reject(400, 'Booking is not open for this session.');
+        }
+        const slots = await tokenService.getAvailableSlots(sessionId, date, client);
+        if (slots <= 0) {
+            return reject(400, 'Session is fully booked.');
+        }
+    }
+
+    // Duplicate checks (skipped only when the phone has no digits to compare).
+    const phoneKey = normalizePhone(phone);
+    if (phoneKey) {
+        const existing = await client.query(
+            `SELECT b.token_number,
+                    ${normalizedNameSql('b.patient_name')} = ${normalizedNameSql('$3::text')} AS same_name
+               FROM bookings b
+              WHERE b.session_id = $1
+                AND b.booking_date = $2
+                AND ${PHONE_MATCH_SQL} = $4
+                AND b.status = ANY($5)
+              ORDER BY b.token_number ASC`,
+            [sessionId, date, String(patientName), phoneKey, ACTIVE_BOOKING_STATUSES]
+        );
+
+        const samePatient = existing.rows.find((r) => r.same_name);
+        if (samePatient) {
+            // Phone + token number is what lets a patient cancel, so the public
+            // message must not reveal the existing token number.
+            return reject(409, isStaff
+                ? `This patient already has token #${samePatient.token_number} for this session.`
+                : 'This patient already has a token for this session. Please check your booking confirmation or contact reception.');
+        }
+
+        if (!isExtra && existing.rows.length >= MAX_ACTIVE_TOKENS_PER_PHONE) {
+            return reject(409, `This phone number already has ${MAX_ACTIVE_TOKENS_PER_PHONE} active tokens for this session. Please contact reception for more bookings.`);
+        }
+    }
+
+    const tokenNumber = await tokenService.getNextTokenNumber(sessionId, date, client);
+    const estimatedTime = await tokenService.calculateEstimatedTime(sessionId, tokenNumber, date, client);
+
+    const bookingRef = `BK-${Date.now().toString().slice(-4)}${Math.floor(100000 + Math.random() * 899999)}`;
+
+    const result = await client.query(
+        `INSERT INTO bookings (booking_ref, patient_name, patient_phone, patient_age_years, patient_age_months, patient_age_days, location, doctor_id, session_id, booking_date, token_number, estimated_time)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+        [bookingRef, patientName, phone, patientAgeYears, patientAgeMonths, patientAgeDays, location, doctorId, sessionId, date, tokenNumber, estimatedTime]
+    );
+
+    return { status: 201, body: result.rows[0], commit: true };
+}
+
 exports.createBooking = async (req, res) => {
     const { patientName, phone, patientAgeYears, patientAgeMonths, patientAgeDays, location, doctorId, sessionId, date } = req.body;
-    
+
     // Validation
     if (!patientName || !phone || !doctorId || !sessionId || !date || !location || patientAgeYears === undefined || patientAgeMonths === undefined || patientAgeDays === undefined) {
         return res.status(400).json({ message: 'All fields including name, phone, age, location, and doctor/session are mandatory.', error: 'Missing mandatory fields' });
     }
+    if (typeof date !== 'string' || !DATE_RE.test(date)) {
+        return res.status(400).json({ message: 'Invalid booking date.', error: 'Invalid booking date.' });
+    }
 
+    // req.user is set by optionalAuth only when a valid, signed staff token is present.
+    const isStaff = !!(req.user && ROLES.ANY_STAFF.includes(req.user.role));
+    // "Extra" bookings bypass the booking window and capacity limits, so only staff may create them.
+    const isExtra = req.body.isExtra === true && isStaff;
+
+    let client;
+    let connectionBroken = false;
     try {
-        // req.user is set by optionalAuth only when a valid, signed staff token is present.
-        const isStaff = !!(req.user && ROLES.ANY_STAFF.includes(req.user.role));
-        // "Extra" bookings bypass the booking window and capacity limits, so only staff may create them.
-        const isExtra = req.body.isExtra === true && isStaff;
+        client = await db.pool.connect();
+        await client.query('BEGIN');
+        // One booking at a time per session + date: stops double-submits from slipping past the
+        // duplicate check and stops two requests from getting the same token number.
+        await client.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`booking:${sessionId}:${date}`]);
 
-        // Check session-level booking restrictions
-        const settingsRes = await db.query(
-            "SELECT restriction_type FROM session_restrictions WHERE session_id = $1 AND restriction_date = $2",
-            [sessionId, date]
-        );
-        const restriction = settingsRes.rows[0]?.restriction_type || 'none';
+        const outcome = await createBookingLocked(client, { body: req.body, isStaff, isExtra });
 
-        if (restriction === 'all') {
-            return res.status(400).json({ message: 'Booking is currently closed.', error: 'Booking is currently closed.' });
-        }
-
-        if (restriction === 'guest') {
-            if (!isStaff) {
-                return res.status(400).json({ message: 'Booking is currently unavailable.', error: 'Booking is currently unavailable.' });
-            }
-        }
-        
-        if (!isExtra) {
-            const isOpen = await tokenService.isBookingOpen(sessionId, date);
-            if (!isOpen) {
-                return res.status(400).json({ message: 'Booking is not open for this session.', error: 'Booking is not open for this session.' });
-            }
-            
-            const slots = await tokenService.getAvailableSlots(sessionId, date);
-            if (slots <= 0) {
-                return res.status(400).json({ message: 'Session is fully booked.', error: 'Session is fully booked.' });
-            }
-        }
-
-        const tokenNumber = await tokenService.getNextTokenNumber(sessionId, date);
-        const estimatedTime = await tokenService.calculateEstimatedTime(sessionId, tokenNumber, date, db);
-        
-        const bookingRef = `BK-${Date.now().toString().slice(-4)}${Math.floor(100000 + Math.random() * 899999)}`;
-
-        const result = await db.query(
-            `INSERT INTO bookings (booking_ref, patient_name, patient_phone, patient_age_years, patient_age_months, patient_age_days, location, doctor_id, session_id, booking_date, token_number, estimated_time) 
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
-            [bookingRef, patientName, phone, patientAgeYears, patientAgeMonths, patientAgeDays, location, doctorId, sessionId, date, tokenNumber, estimatedTime]
-        );
-
-        res.status(201).json(result.rows[0]);
+        await client.query(outcome.commit ? 'COMMIT' : 'ROLLBACK');
+        res.status(outcome.status).json(outcome.body);
     } catch (err) {
+        if (client) {
+            await client.query('ROLLBACK').catch(() => { connectionBroken = true; });
+        }
         sendServerError(res, err, 'createBooking');
+    } finally {
+        if (client) client.release(connectionBroken);
     }
 };
 
@@ -190,7 +255,8 @@ exports.createBooking = async (req, res) => {
 // Token numbers are small, so the routes add per-phone and per-IP rate limits against guessing.
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PHONE_MATCH_SQL = `right(regexp_replace(b.patient_phone, '\\D', '', 'g'), 10)`;
+// Same rule as normalizePhone(): keep ASCII digits only, then the last 10.
+const PHONE_MATCH_SQL = `right(regexp_replace(b.patient_phone, '[^0-9]', '', 'g'), 10)`;
 
 function parsePatientCredentials(body) {
     const phone = normalizePhone(body?.phone);
